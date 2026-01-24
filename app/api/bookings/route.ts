@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createBooking, getBookingById } from '@/lib/db';
+
+export const dynamic = 'force-dynamic';
 import { z } from 'zod';
 
 const bookingSchema = z.object({

@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { getBranches } from '@/lib/db';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET() {
   try {
     const branches = await getBranches();
