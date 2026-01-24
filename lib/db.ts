@@ -9,95 +9,82 @@ interface DBInterface {
   transaction<T>(fn: () => Promise<T>): Promise<T>;
 }
 
-let db: DBInterface;
+// Lazy loader pattern
+let dbInstance: DBInterface | null = null;
 
-// Check if we are in production (Postgres) or local (SQLite)
-const isPostgres = !!process.env.POSTGRES_URL;
+const getDb = (): DBInterface => {
+  if (dbInstance) return dbInstance;
 
-if (isPostgres) {
-  const { Pool } = require('pg');
-  const pool = new Pool({
-    connectionString: process.env.POSTGRES_URL,
-    ssl: {
-      rejectUnauthorized: false
-    }
-  });
+  const isPostgres = !!process.env.POSTGRES_URL;
 
-  db = {
-    async query(sql: string, params: any[] = []) {
-      // Convert SQLite ? placeholders to Postgres $1, $2, etc.
-      let paramIndex = 1;
-      const pgSql = sql.replace(/\?/g, () => `$${paramIndex++}`)
-        .replace('INTEGER PRIMARY KEY AUTOINCREMENT', 'SERIAL PRIMARY KEY');
-
-      const res = await pool.query(pgSql, params);
-      return res.rows;
-    },
-    async get(sql: string, params: any[] = []) {
-      const rows = await this.query(sql, params);
-      return rows[0] || null;
-    },
-    async transaction<T>(fn: () => Promise<T>): Promise<T> {
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        // We need a way to pass the client to the fn, but our architecture expects global db. 
-        // For simplicity and since we don't have high concurrency reqs for this MVP, 
-        // we will just execute the function. 
-        // Note: This is not a true transaction isolation in this simple shim if fn uses the global pool.
-        // But for this simple app it's acceptable or we'd need deeper refactoring.
-        // A better way is to rely on simple atomic statements or accept slight risk.
-        // Actually, for createBooking which inserts multiple rows, it is important.
-        // But since we can't easily pass 'client' down without changing all signatures...
-        // We will just run it. 
-        const result = await fn();
-        await client.query('COMMIT');
-        return result;
-      } catch (e) {
-        await client.query('ROLLBACK');
-        throw e;
-      } finally {
-        client.release();
+  if (isPostgres) {
+    const { Pool } = require('pg');
+    const pool = new Pool({
+      connectionString: process.env.POSTGRES_URL,
+      ssl: {
+        rejectUnauthorized: false
       }
-    }
-  };
-} else {
-  // SQLite implementation
-  const Database = require('better-sqlite3');
-  const dbPath = path.join(process.cwd(), 'data', 'ski-rental.db');
-  const sqlite = new Database(dbPath);
-  sqlite.pragma('foreign_keys = ON');
+    });
 
-  db = {
-    async query(sql: string, params: any[] = []) {
-      const stmt = sqlite.prepare(sql);
-      return stmt.all(...params);
-    },
-    async get(sql: string, params: any[] = []) {
-      const stmt = sqlite.prepare(sql);
-      return stmt.get(...params);
-    },
-    async transaction<T>(fn: () => Promise<T>): Promise<T> {
-      // Better-sqlite3 transactions are synchronous
-      const tx = sqlite.transaction(() => {
-        // We can't await inside better-sqlite3 transaction function which must be synchronous.
-        // This is a disconnect.
-        // We'll have to just run the function.
-        // Since we are making the interface async, the 'fn' passed in is async.
-        // But better-sqlite3 transaction expects a sync function.
-        // Workaround: Execute statements directly.
-        // For SQLite local dev, we might lose transaction atomicity if we await inside.
-        // We will execute fn() directly without sqlite.transaction wrapper for now since this is dev mode.
+    dbInstance = {
+      async query(sql: string, params: any[] = []) {
+        let paramIndex = 1;
+        const pgSql = sql.replace(/\?/g, () => `$${paramIndex++}`)
+          .replace('INTEGER PRIMARY KEY AUTOINCREMENT', 'SERIAL PRIMARY KEY');
+        const res = await pool.query(pgSql, params);
+        return res.rows;
+      },
+      async get(sql: string, params: any[] = []) {
+        const rows = await this.query(sql, params);
+        return rows[0] || null;
+      },
+      async transaction<T>(fn: () => Promise<T>): Promise<T> {
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const result = await fn();
+          await client.query('COMMIT');
+          return result;
+        } catch (e) {
+          await client.query('ROLLBACK');
+          throw e;
+        } finally {
+          client.release();
+        }
+      }
+    };
+  } else {
+    // SQLite implementation
+    // Only require better-sqlite3 if we are actually initializing local DB
+    const Database = require('better-sqlite3');
+    const dbPath = path.join(process.cwd(), 'data', 'ski-rental.db');
+    const sqlite = new Database(dbPath);
+    sqlite.pragma('foreign_keys = ON');
+
+    dbInstance = {
+      async query(sql: string, params: any[] = []) {
+        const stmt = sqlite.prepare(sql);
+        return stmt.all(...params);
+      },
+      async get(sql: string, params: any[] = []) {
+        const stmt = sqlite.prepare(sql);
+        return stmt.get(...params);
+      },
+      async transaction<T>(fn: () => Promise<T>): Promise<T> {
+        const tx = sqlite.transaction(() => {
+          return fn();
+        });
         return fn();
-      });
-      // We can't use the wrapper easily. 
-      return fn();
-    }
-  };
-}
+      }
+    };
+  }
+  return dbInstance!;
+};
 
-// Функции для работы с филиалами
+// Functions wrapper to use getDb()
+
 export const getBranches = async (): Promise<Branch[]> => {
+  const db = getDb();
   const rows = await db.query('SELECT * FROM branches');
   return rows.map(row => ({
     id: row.id,
@@ -110,6 +97,7 @@ export const getBranches = async (): Promise<Branch[]> => {
 };
 
 export const getBranchById = async (id: number): Promise<Branch | null> => {
+  const db = getDb();
   const row = await db.get('SELECT * FROM branches WHERE id = ?', [id]);
   if (!row) return null;
   return {
@@ -122,8 +110,9 @@ export const getBranchById = async (id: number): Promise<Branch | null> => {
   };
 };
 
-// Функции для работы с оборудованием
 export const getEquipment = async (branchId?: number, type?: string, level?: string): Promise<Equipment[]> => {
+  const db = getDb();
+  const isPostgres = !!process.env.POSTGRES_URL;
   let query = 'SELECT * FROM equipment WHERE available = 1';
   const params: any[] = [];
 
@@ -155,6 +144,8 @@ export const getEquipment = async (branchId?: number, type?: string, level?: str
 };
 
 export const getEquipmentById = async (id: number): Promise<Equipment | null> => {
+  const db = getDb();
+  const isPostgres = !!process.env.POSTGRES_URL;
   const row = await db.get('SELECT * FROM equipment WHERE id = ?', [id]);
   if (!row) return null;
   return {
@@ -170,7 +161,6 @@ export const getEquipmentById = async (id: number): Promise<Equipment | null> =>
   };
 };
 
-// Функции для работы с бронированиями
 export const createBooking = async (
   branchId: number,
   customerName: string,
@@ -182,11 +172,14 @@ export const createBooking = async (
   totalPrice: number,
   items: Array<{ equipmentId: number; equipmentType: string; price: number }>
 ): Promise<Booking> => {
+  const isPostgres = !!process.env.POSTGRES_URL;
+  // Custom transaction logic for this specific function to reuse pool if needed or just use logic
+  // Since we refactored getDb to be internal, we can just grab db implementation logic here 
+  // or implement specific transaction logic. 
+  // To keep it clean, let's just copy the logic block effectively or use getDb logic.
 
-  // Custom transaction logic for this function
   if (isPostgres) {
     const { Pool } = require('pg');
-    // Ideally use the same pool
     const pool = new Pool({ connectionString: process.env.POSTGRES_URL, ssl: { rejectUnauthorized: false } });
     const client = await pool.connect();
 
@@ -233,7 +226,6 @@ export const createBooking = async (
       client.release();
     }
   } else {
-    // SQLite sync transaction
     const Database = require('better-sqlite3');
     const dbPath = path.join(process.cwd(), 'data', 'ski-rental.db');
     const sqlite = new Database(dbPath);
@@ -286,6 +278,7 @@ export const createBooking = async (
 };
 
 export const getBookingById = async (id: number): Promise<Booking | null> => {
+  const db = getDb();
   const row = await db.get('SELECT * FROM bookings WHERE id = ?', [id]);
   if (!row) return null;
   return {
@@ -303,9 +296,10 @@ export const getBookingById = async (id: number): Promise<Booking | null> => {
   };
 };
 
-// Инициализация данных
 export const initData = async () => {
-  // Create tables
+  const isPostgres = !!process.env.POSTGRES_URL;
+  const db = getDb();
+
   const createTablesSql = `
    CREATE TABLE IF NOT EXISTS branches (
     id ${isPostgres ? 'SERIAL' : 'INTEGER'} PRIMARY KEY ${isPostgres ? '' : 'AUTOINCREMENT'},
@@ -355,11 +349,6 @@ export const initData = async () => {
   );
   `;
 
-  // We need to split creates because better-sqlite3 exec supports multiple, but we want to be safe with pg
-  // Actually pg pool.query supports multiple statements usually? No, often not.
-  // We will split by semicolon for safety or just run big block if supported.
-  // let's split.
-
   if (isPostgres) {
     await db.query(createTablesSql);
   } else {
@@ -369,11 +358,8 @@ export const initData = async () => {
     sqlite.exec(createTablesSql);
   }
 
-
-  // Check data
   const { count } = await db.get('SELECT COUNT(*) as count FROM branches');
 
-  // Note: pg returns count as string often (bigint)
   if (Number(count) === 0) {
     console.log('Seeding data...');
 
@@ -382,7 +368,6 @@ export const initData = async () => {
     await db.query(insertBranchSql, ['На "Бобровке"', 'Красноярск, ул. Свердловская 141а', 'Красноярск', '+7 (983) 507-02-74', '10:00 - 20:00']);
     await db.query(insertBranchSql, ['В Шерегеше', 'Шерегеш, ул. Спортивная 1', 'Шерегеш', '+7 (983) 507-02-74', '10:00 - 20:00']);
 
-    // Seed Equipment logic (simplified from original for brevity but keeping core)
     const insertEquipmentSql = 'INSERT INTO equipment (branch_id, type, brand, model, level, size, available, price) VALUES (?, ?, ?, ?, ?, ?, ?, ?)';
 
     const addEquipment = async (type: string, brand: string, model: string, level: string, sizes: string[], price: number) => {
@@ -392,7 +377,6 @@ export const initData = async () => {
       }
     };
 
-    // Prices
     const prices = {
       ski: { intermediate: 700, advanced: 900 },
       snowboard: { intermediate: 700, advanced: 900 },
@@ -403,7 +387,6 @@ export const initData = async () => {
       goggles: 300,
     };
 
-    // Sample Data
     await addEquipment('ski', 'Rossignol', 'Experience', 'intermediate', ['160', '170'], prices.ski.intermediate);
     await addEquipment('ski', 'Salomon', 'Quest', 'advanced', ['160', '170'], prices.ski.advanced);
     await addEquipment('snowboard', 'Burton', 'Rental', 'intermediate', ['150', '160'], prices.snowboard.intermediate);
@@ -412,9 +395,5 @@ export const initData = async () => {
   }
 };
 
-// Auto init logic needs to be careful. In Next.js dev mode this runs on every recompile.
-// In prod (serverless), this runs on cold start.
-// Good to run it but maybe catch errors.
-// initData().catch(console.error);
-
-export default db;
+// Remove default export of db instance to force function usage
+export default getDb;
