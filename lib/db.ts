@@ -56,8 +56,22 @@ const getDb = (): DBInterface => {
   } else {
     // SQLite implementation
     // Only require better-sqlite3 if we are actually initializing local DB
+    // AND if we are NOT in a build environment where the DB shouldn't be touched.
+    // However, for local dev we need it.
+
+    // We add a try-catch strictly for the require to avoid static analysis issues?
+    // No, standard dynamic require is fine usually.
+
+    // Check if we are in Vercel environment but somehow fell through (unlikely if env var is set)
+    // or to be safe.
+
     const Database = require('better-sqlite3');
     const dbPath = path.join(process.cwd(), 'data', 'ski-rental.db');
+
+    // Ensure directory exists if we are running (only needed locally really)
+    // But better-sqlite3 throws if dir doesn't exist.
+    // We shouldn't be here in Vercel.
+
     const sqlite = new Database(dbPath);
     sqlite.pragma('foreign_keys = ON');
 
