@@ -4,6 +4,13 @@ const nextConfig = {
   // Убеждаемся, что CSS компилируется
   experimental: {
     optimizeCss: false,
+    serverComponentsExternalPackages: ['better-sqlite3'],
+  },
+  webpack: (config) => {
+    config.externals.push({
+      'better-sqlite3': 'commonjs better-sqlite3',
+    });
+    return config;
   },
 };
 
