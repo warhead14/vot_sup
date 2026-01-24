@@ -36,7 +36,7 @@ export async function POST(request: Request) {
     // Calculate total price - суммируем цены из items (уже рассчитаны с учетом будней/выходных)
     const totalPrice = validated.items.reduce((sum, item) => sum + item.price, 0);
 
-    const booking = createBooking(
+    const booking = await createBooking(
       validated.branchId,
       validated.customerName,
       validated.customerPhone,
@@ -70,7 +70,7 @@ export async function GET(request: Request) {
     const id = searchParams.get('id');
 
     if (id) {
-      const booking = getBookingById(parseInt(id));
+      const booking = await getBookingById(parseInt(id));
       if (!booking) {
         return NextResponse.json(
           { error: 'Booking not found' },

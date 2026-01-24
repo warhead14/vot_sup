@@ -8,7 +8,7 @@ export async function GET(request: Request) {
     const type = searchParams.get('type');
     const level = searchParams.get('level');
 
-    const equipment = getEquipment(
+    const equipment = await getEquipment(
       branchId ? parseInt(branchId) : undefined,
       type || undefined,
       level || undefined

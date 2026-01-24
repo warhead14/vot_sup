@@ -3,7 +3,7 @@ import { getBranches } from '@/lib/db';
 
 export async function GET() {
   try {
-    const branches = getBranches();
+    const branches = await getBranches();
     return NextResponse.json(branches);
   } catch (error) {
     console.error('Error fetching branches:', error);
