@@ -1,5 +1,4 @@
-/* eslint-disable @typescript-eslint/no-var-requires */
-/* eslint-disable @typescript-eslint/no-explicit-any */
+
 import { Branch, Equipment, Booking, BookingItem } from '@/types';
 import path from 'path';
 
